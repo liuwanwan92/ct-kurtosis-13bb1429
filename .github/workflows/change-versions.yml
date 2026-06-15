@@ -1,0 +1,23 @@
+name: Change versions
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "version.txt"
+jobs:
+  change_version:
+    if: contains(github.head_ref, 'release-please')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          token: "${{ secrets.RELEASER_TOKEN }}"
+          fetch-depth: 0
+      - name: Change versions
+        run: |
+          api/scripts/update-package-versions.sh "$(cat version.txt)"
+          api/scripts/update-own-version-constants.sh "$(cat version.txt)"
+          enclave-manager/web/scripts/update-package-versions.sh "$(cat version.txt)"
+      - uses: stefanzweifel/git-auto-commit-action@04702edda442b2e678b25b537cec683a1493fcb9 # v7.1.0
+        with:
+          token: "${{ secrets.RELEASER_TOKEN }}"

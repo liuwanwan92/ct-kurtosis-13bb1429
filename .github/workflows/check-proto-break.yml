@@ -1,0 +1,47 @@
+name: Check proto breaks
+
+on:
+  pull_request:
+    types:
+    - opened
+    - synchronize
+    - edited
+
+jobs:
+  check-if-code-change:
+    runs-on: ubuntu-latest
+    outputs:
+      change: ${{ steps.check.outputs.change }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+      - run: |
+          if git --no-pager diff --exit-code origin/main...HEAD -- . ':!docs' ':!*.md'; then
+            echo "change=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "change=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: check
+  check-proto-break:
+    needs: check-if-code-change
+    if: ${{ needs.check-if-code-change.outputs.change == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      with:
+        go-version: '1.20'
+        cache: false
+    - run: go install github.com/bufbuild/buf/cmd/buf@v1.26.1
+    - name: Check if PR is breaking
+      run: |
+        if [[ "${{ github.event.pull_request.title }}" == *'!'* ]]; then
+          echo "PR is a breaking change by title"
+          exit 0
+        else
+          echo "Checking if PR is a breaking change"
+          buf breaking --path ./api/protobuf/ --against '.git#branch=origin/main'
+        fi

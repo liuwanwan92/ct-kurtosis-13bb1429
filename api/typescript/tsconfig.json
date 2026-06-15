@@ -1,0 +1,14 @@
+{
+    "compilerOptions": {
+        "module": "commonjs",
+        "outDir": "build",
+        "downlevelIteration": true,
+        "declaration": true,
+        "strict": true,
+        "target": "ES2015",
+        "skipLibCheck": true
+    },
+    "include": [
+        "src/**/*"
+    ]
+}

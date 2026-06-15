@@ -1,0 +1,297 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+env:
+  GO_VERSION: '1.26.0'
+  RUST_VERSION: '1.88.0'
+  API_NODE_VERSION: '22.16.0'
+  UI_NODE_VERSION: '22.16.0'
+  TILT_RELEASER_SHA: '304fa435c4b18d71d1aeae4578762625fc43ab69bc24656e20d150ee23dc2b2b'
+
+jobs:
+  # ============================================================================
+  # Verify Secrets
+  # ============================================================================
+  verify-npm-token:
+    uses: ./.github/workflows/verify-npm-token.yml
+    secrets: inherit
+
+  # ============================================================================
+  # Publish SDK/API Packages
+  # ============================================================================
+  publish-kurtosis-sdk-rust:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          cd api/rust/
+          cargo publish
+
+  publish-kurtosis-api-typescript:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ env.API_NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Build
+        run: api/typescript/scripts/build.sh
+
+      - name: Publish to npm
+        working-directory: api/typescript
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPMJS_AUTH_TOKEN }}
+        run: npm publish
+
+  publish-kurtosis-ui-libs:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ env.UI_NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install yarn
+        run: npm install -g yarn
+
+      - name: Build enclave-manager API
+        run: enclave-manager/api/typescript/scripts/build.sh
+
+      - name: Build enclave-manager web
+        run: enclave-manager/web/scripts/build.sh
+
+      - name: Publish to npm
+        working-directory: enclave-manager/web/packages/components
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPMJS_AUTH_TOKEN }}
+        run: npm publish
+
+  # ============================================================================
+  # Publish Docker Images
+  # ============================================================================
+  publish-files-artifacts-expander-image:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/files_artifacts_expander/go.sum
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Build binaries (amd64)
+        run: |
+          skip_docker_image_building=true
+          core/files_artifacts_expander/scripts/build.sh "${skip_docker_image_building}"
+
+      - name: Build binaries (arm64)
+        run: |
+          skip_docker_image_building=true
+          build_architecture=arm64
+          core/files_artifacts_expander/scripts/build.sh "${skip_docker_image_building}" "${build_architecture}"
+
+      - name: Build and push multi-arch image
+        run: |
+          set -euo pipefail
+          source core/files_artifacts_expander/scripts/_constants.env
+          dockerfile_filepath='core/files_artifacts_expander/Dockerfile'
+          version_build="$(./scripts/get-docker-tag.sh)"
+          version_to_publish="$(cat version.txt)"
+          echo "Version that was built: ${version_build}"
+          echo "Version that will be published: ${version_to_publish}"
+          image_name_with_version="${IMAGE_ORG_AND_REPO}:${version_build}"
+          image_name_to_publish_semver="${IMAGE_ORG_AND_REPO}:${version_to_publish}"
+          image_name_to_publish_latest="${IMAGE_ORG_AND_REPO}:latest"
+          push_to_dockerhub=true
+          podman_mode=false
+          scripts/docker-image-builder.sh "${push_to_dockerhub}" "${dockerfile_filepath}" "${podman_mode}" "${image_name_with_version}" "${image_name_to_publish_semver}" "${image_name_to_publish_latest}"
+
+  publish-api-container-server-image:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/server/go.sum
+
+      - name: Install protobuf compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Build binaries (amd64)
+        run: |
+          skip_docker_image_building=true
+          core/server/scripts/build.sh "${skip_docker_image_building}"
+
+      - name: Build binaries (arm64)
+        run: |
+          skip_docker_image_building=true
+          build_architecture=arm64
+          core/server/scripts/build.sh "${skip_docker_image_building}" "${build_architecture}"
+
+      - name: Build and push multi-arch image
+        run: |
+          set -euo pipefail
+          source core/server/scripts/_constants.env
+          dockerfile_filepath='core/server/Dockerfile'
+          version_build="$(./scripts/get-docker-tag.sh)"
+          version_to_publish="$(cat version.txt)"
+          echo "Version that was built: ${version_build}"
+          echo "Version that will be published: ${version_to_publish}"
+          image_name_with_version="${IMAGE_ORG_AND_REPO}:${version_build}"
+          image_name_to_publish_semver="${IMAGE_ORG_AND_REPO}:${version_to_publish}"
+          image_name_to_publish_latest="${IMAGE_ORG_AND_REPO}:latest"
+          push_to_dockerhub=true
+          podman_mode=false
+          scripts/docker-image-builder.sh "${push_to_dockerhub}" "${dockerfile_filepath}" "${podman_mode}" "${image_name_with_version}" "${image_name_to_publish_semver}" "${image_name_to_publish_latest}"
+
+  build-enclave-manager-webapp:
+    needs: verify-npm-token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ env.UI_NODE_VERSION }}
+          cache: 'yarn'
+          cache-dependency-path: |
+            enclave-manager/api/typescript/yarn.lock
+            enclave-manager/web/yarn.lock
+
+      - name: Install yarn
+        run: npm install -g yarn
+
+      - name: Build
+        run: enclave-manager/scripts/build.sh
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: enclave-manager-webapp
+          path: engine/server/webapp/
+          retention-days: 1
+
+  publish-engine-server-image:
+    runs-on: ubuntu-latest
+    needs:
+      - verify-npm-token
+      - build-enclave-manager-webapp
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: engine/server/go.sum
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: enclave-manager-webapp
+          path: engine/server/webapp
+
+      - name: Generate Kurtosis Version
+        run: |
+          version="$(cat version.txt)"
+          scripts/generate-kurtosis-version.sh $version
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Build binaries (amd64)
+        run: |
+          skip_docker_image_building=true
+          engine/server/scripts/build.sh "${skip_docker_image_building}"
+
+      - name: Build binaries (arm64)
+        run: |
+          skip_docker_image_building=true
+          build_architecture=arm64
+          engine/server/scripts/build.sh "${skip_docker_image_building}" "${build_architecture}"
+
+      - name: Build and push multi-arch image
+        run: |
+          set -euo pipefail
+          source engine/server/scripts/_constants.env
+          dockerfile_filepath='engine/server/Dockerfile'
+          version_build="$(./scripts/get-docker-tag.sh)"
+          version_to_publish="$(cat version.txt)"
+          echo "Version that was built: ${version_build}"
+          echo "Version that will be published: ${version_to_publish}"
+          image_name_with_version="${IMAGE_ORG_AND_REPO}:${version_build}"
+          image_name_to_publish_semver="${IMAGE_ORG_AND_REPO}:${version_to_publish}"
+          image_name_to_publish_latest="${IMAGE_ORG_AND_REPO}:latest"
+          push_to_dockerhub=true
+          podman_mode=false
+          scripts/docker-image-builder.sh "${push_to_dockerhub}" "${dockerfile_filepath}" "${podman_mode}" "${image_name_with_version}" "${image_name_to_publish_semver}" "${image_name_to_publish_latest}"
+
+  # ============================================================================
+  # Publish CLI Artifacts
+  # ============================================================================
+  push-cli-artifacts:
+    needs:
+      - publish-kurtosis-api-typescript
+      - publish-kurtosis-sdk-rust
+      - publish-api-container-server-image
+      - publish-engine-server-image
+      - publish-files-artifacts-expander-image
+    uses: ./.github/workflows/push-cli-artifacts.yml
+    with:
+      go-version: '1.26.0'
+    secrets:
+      KURTOSISBOT_GITHUB_TOKEN: ${{ secrets.KURTOSISBOT_GITHUB_TOKEN }}

@@ -1,0 +1,21 @@
+name: "Tag API Golang Releases"
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+jobs:
+  tag_golang_package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Get current version
+        run: echo "CURRENT_VERSION=$(cat version.txt)" >> $GITHUB_ENV
+      - name: Tag golang package
+        uses: pkgdeps/git-tag-action@a5a161774bace8b4e1969dd850c67a7421f1b710 # v3.0.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          github_repo: ${{ github.repository }}
+          version: ${{ env.CURRENT_VERSION }}
+          git_commit_sha: ${{ github.sha }}
+          git_tag_prefix: "api/golang/v"
